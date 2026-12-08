@@ -18,7 +18,8 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: macos-latest
+    # Intel: the Apple-silicon runners are often short of capacity and never start the job.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - name: Check out this repository
