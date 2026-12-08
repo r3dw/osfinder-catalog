@@ -1,0 +1,66 @@
+# Rebuilds the OSFinder device catalog every day and publishes it as the "catalog" release
+# of this repository, where the app downloads it. The app's source is private; this job
+# checks it out with a read-only token (the OSFINDER_READ_TOKEN secret) to run the importer.
+name: Daily catalog
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # 09:17 UTC daily
+  workflow_dispatch:
+# Deliberately no pull_request trigger: the token must never be available to outside changes.
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+
+      - name: Check out the OSFinder source (private, read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: r3dw/OSFinder
+          token: ${{ secrets.OSFINDER_READ_TOKEN }}
+          path: source
+          persist-credentials: false
+
+      - name: Test the importer
+        working-directory: source/OSFinderKit
+        run: swift test --quiet
+
+      - name: Build the catalog
+        working-directory: source/OSFinderKit
+        run: >
+          swift run -c release osfinder-import
+          --output "$RUNNER_TEMP/OSFinder.sqlite"
+          --manifest "$RUNNER_TEMP/catalog.json"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view catalog >/dev/null 2>&1 || gh release create catalog \
+            --title "Device catalog" --latest=false \
+            --notes "Rebuilt daily from AppleDB, endoflife.date and Apple's developer release feed. The OSFinder app downloads it from here."
+          # The catalog first, then the manifest that points to it. An app that reads the
+          # manifest in between gets a checksum mismatch and simply tries again later.
+          gh release upload catalog "$RUNNER_TEMP/OSFinder.sqlite" --clobber
+          gh release upload catalog "$RUNNER_TEMP/catalog.json" --clobber
+
+      - name: Record the build
+        # A daily commit of the manifest keeps the repository active; GitHub pauses scheduled
+        # jobs in public repositories that see no activity for 60 days.
+        run: |
+          cp "$RUNNER_TEMP/catalog.json" catalog.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog.json
+          git commit -q -m "Catalog $(date -u +%Y-%m-%d)" && git push -q || echo "No change to record"
